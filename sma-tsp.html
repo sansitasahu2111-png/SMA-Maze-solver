@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>SMA TSP — Interactive Slime-Mold Solver</title>
+<style>
+  :root {
+    --bg: #0f1724;
+    --panel: #0b1220;
+    --accent: #7dd3fc;
+    --muted: #94a3b8;
+    --city: #fb7185;
+    --path: #a78bfa;
+    --shadow: 0 6px 18px rgba(2,6,23,0.6);
+  }
+  html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  body{background:linear-gradient(180deg,var(--bg),#071028);color:#e6eef8;display:flex;align-items:flex-start;gap:20px;padding:18px;}
+  .app{display:flex;gap:18px;width:100%;max-width:1200px;margin:0 auto;}
+  .left {flex:1; background:linear-gradient(180deg,#07132a20,transparent); border-radius:10px; padding:12px; box-shadow:var(--shadow);}
+  canvas {width:100%; height:640px; display:block; background:linear-gradient(180deg,#051428,#071028); border-radius:8px; cursor:crosshair;}
+  .controls {width:340px; background:var(--panel); padding:14px; border-radius:10px; box-shadow:var(--shadow);}
+  .controls h2{margin:0 0 10px;font-size:18px;}
+  .row{display:flex;gap:8px;margin:8px 0;}
+  button{background:transparent;border:1px solid #1f2a3a;padding:8px 10px;border-radius:8px;color:var(--muted);cursor:pointer}
+  button.primary{background:linear-gradient(90deg,var(--accent),#a78bfa);border:0;color:#031127;font-weight:600}
+  label{font-size:12px;color:var(--muted);display:block;margin-bottom:6px}
+  input[type="range"]{width:100%}
+  input[type="number"], input[type="text"]{width:100%;padding:8px;border-radius:6px;border:1px solid #123; background:#061226;color:#dff;}
+  .stat{font-size:13px;color:#dbeafe;margin-top:8px}
+  .small{font-size:12px;color:var(--muted)}
+  .hint{margin-top:8px;color:var(--muted);font-size:12px}
+  footer{font-size:12px;color:var(--muted);margin-top:10px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="left">
+    <h3 style="margin:4px 6px 8px;color:var(--accent)">Slime Mold TSP — Interactive Solver</h3>
+    <canvas id="canvas" width="900" height="640"></canvas>
+    <div style="display:flex;gap:10px;margin-top:8px;align-items:center">
+      <div class="stat" id="info">Cities: 0 &nbsp;•&nbsp; Best distance: — &nbsp;•&nbsp; Iter: 0</div>
+      <div style="margin-left:auto"><button id="exportBtn">Export JSON</button></div>
+    </div>
+    <div class="hint">Click canvas to add a city. Drag cities to move them. Double-click a city to remove it.</div>
+  </div>
+
+  <div class="controls">
+    <h2>Controls</h2>
+
+    <div class="row" style="flex-direction:column">
+      <label>Algorithm</label>
+      <select id="algoSelect">
+        <option value="sma">Slime-Mold (pheromone/population)</option>
+        <option value="nn">Nearest-neighbor (fast baseline)</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <button id="addRandom">Add Random City</button>
+      <button id="clear">Clear</button>
+    </div>
+
+    <div style="margin-top:8px">
+      <label>Population (agents)</label>
+      <input id="popCount" type="number" min="4" max="500" step="1" value="40" />
+    </div>
+
+    <div style="margin-top:8px">
+      <label>Iterations / second (speed)</label>
+      <input id="itersPerSec" type="range" min="1" max="200" step="1" value="30" />
+      <div class="small">Speed: <span id="speedVal">30</span> it/s</div>
+    </div>
+
+    <div style="margin-top:8px">
+      <label>Evaporation (0–1)</label>
+      <input id="evap" type="range" min="0.80" max="0.999" step="0.001" value="0.92" />
+      <div class="small">Evaporation rate: <span id="evapVal">0.92</span></div>
+    </div>
+
+    <div style="margin-top:8px">
+      <label>Exploration strength (heuristic weight)</label>
+      <input id="alpha" type="range" min="0.0" max="5.0" step="0.1" value="1.0" />
+      <div class="small">Alpha: <span id="alphaVal">1.0</span></div>
+    </div>
+
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button id="startBtn" class="primary">Start Solver</button>
+      <button id="stepBtn">Step</button>
+      <button id="stopBtn">Stop</button>
+    </div>
+
+    <div style="margin-top:12px">
+      <label>Best tour (ordered city indices)</label>
+      <input id="bestTourText" type="text" readonly />
+    </div>
+
+    <footer>
+      <div style="margin-top:10px">Tips: Use a small number of cities (≤35) for real-time iterations. For demonstration, try 8–20 cities.</div>
+      <div style="margin-top:6px">Host: upload <code>sma-tsp.html</code> to GitHub Pages or Netlify Drop.</div>
+    </footer>
+  </div>
+</div>
+
+<script>
+/* -------------------------------------------------------------
+   SMA-like TSP solver — single-file interactive demo
+   - Draggable cities on canvas
+   - Pheromone-based population solver (in-browser)
+   - Designed for education and interactivity (not for large N)
+   ------------------------------------------------------------- */
+
+/* ----------------- Utilities ----------------- */
+function dist(a,b){
+  // Euclidean distance (digit-by-digit careful calculation)
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return Math.hypot(dx,dy);
+}
+function shuffle(arr){
+  for(let i=arr.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1));
+    [arr[i],arr[j]]=[arr[j],arr[i]];
+  }
+  return arr;
+}
+
+/* -------------- Canvas & UI --------------- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let cities = []; // {x,y}
+let dragging = null;
+let dragOffset = {x:0,y:0};
+
+function resizeCanvasToDisplaySize(){
+  // keep fixed pixel size as set; we used width/height attributes
+}
+
+canvas.addEventListener('mousedown', (e)=>{
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX-rect.left) * (canvas.width / rect.width);
+  const y = (e.clientY-rect.top) * (canvas.height / rect.height);
+  // check if clicked on a city (within radius)
+  for(let i=cities.length-1;i>=0;i--){
+    const c = cities[i];
+    if(dist({x,y},c) <= 9){
+      dragging = i;
+      dragOffset.x = c.x - x;
+      dragOffset.y = c.y - y;
+      return;
+    }
+  }
+  // otherwise add a new city
+  cities.push({x,y});
+  resetSolverState();
+  draw();
+});
+
+canvas.addEventListener('dblclick',(e)=>{
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX-rect.left) * (canvas.width / rect.width);
+  const y = (e.clientY-rect.top) * (canvas.height / rect.height);
+  for(let i=cities.length-1;i>=0;i--){
+    if(dist({x,y},cities[i]) <= 9){
+      cities.splice(i,1);
+      resetSolverState();
+      draw();
+      return;
+    }
+  }
+});
+
+canvas.addEventListener('mousemove',(e)=>{
+  if(dragging === null) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX-rect.left) * (canvas.width / rect.width);
+  const y = (e.clientY-rect.top) * (canvas.height / rect.height);
+  cities[dragging].x = x + dragOffset.x;
+  cities[dragging].y = y + dragOffset.y;
+  // recompute distances / heuristic in solver live
+  updateDistanceMatrix();
+  draw();
+});
+
+canvas.addEventListener('mouseup',()=>{ dragging = null; });
+canvas.addEventListener('mouseleave',()=>{ dragging = null; });
+
+/* ---------------- Controls ----------------- */
+const addRandomBtn = document.getElementById('addRandom');
+const clearBtn = document.getElementById('clear');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const stepBtn = document.getElementById('stepBtn');
+const exportBtn = document.getElementById('exportBtn');
+
+const popCountInput = document.getElementById('popCount');
+const itersPerSec = document.getElementById('itersPerSec');
+const itersPerSecVal = document.getElementById('speedVal');
+const evapInput = document.getElementById('evap');
+const evapVal = document.getElementById('evapVal');
+const alphaInput = document.getElementById('alpha');
+const alphaVal = document.getElementById('alphaVal');
+const bestTourText = document.getElementById('bestTourText');
+const algoSelect = document.getElementById('algoSelect');
+
+addRandomBtn.onclick = ()=>{
+  // add small cluster or spread
+  const padding = 40;
+  const x = padding + Math.random()*(canvas.width-2*padding);
+  const y = padding + Math.random()*(canvas.height-2*padding);
+  cities.push({x,y});
+  resetSolverState();
+  draw();
+};
+
+clearBtn.onclick = ()=>{
+  cities = [];
+  resetSolverState();
+  draw();
+};
+
+exportBtn.onclick = ()=>{
+  const blob = new Blob([JSON.stringify({cities},null,2)],{type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'cities.json'; a.click();
+  URL.revokeObjectURL(url);
+};
+
+itersPerSec.oninput = ()=>{ itersPerSecVal.textContent = itersPerSec.value; };
+evapInput.oninput = ()=>{ evapVal.textContent = evapInput.value; };
+alphaInput.oninput = ()=>{ alphaVal.textContent = alphaInput.value; };
+
+/* ------------- Solver state ---------------- */
+let distMatrix = []; // NxN distances
+let pheromone = [];  // NxN pheromone values
+let bestTour = null;
+let bestDistance = Infinity;
+let iteration = 0;
+let runningInterval = null;
+
+function updateDistanceMatrix(){
+  const n = cities.length;
+  distMatrix = Array.from({length:n},()=>Array(n).fill(0));
+  for(let i=0;i<n;i++){
+    for(let j=i+1;j<n;j++){
+      const d = dist(cities[i],cities[j]);
+      distMatrix[i][j] = d;
+      distMatrix[j][i] = d;
+    }
+  }
+}
+
+function initPheromone(){
+  const n = cities.length;
+  pheromone = Array.from({length:n},()=>Array(n).fill(1.0));
+}
+
+/* Reset solver when cities change */
+function resetSolverState(){
+  iteration = 0;
+  bestTour = null;
+  bestDistance = Infinity;
+  updateDistanceMatrix();
+  if(cities.length>0) initPheromone();
+  bestTourText.value = '';
+  updateInfo();
+}
+
+/* --------- SMA-like tour generator (pheromone/population) ---------- */
+/* We'll use a population of 'agents' building tours probabilistically using pheromone and 1/d heuristic.
+   After agents build tours, we evaporate pheromone and deposit inversely proportional to tour length.
+   This approach is functionally similar to ACO but presented as an SMA-inspired deposition/flow model
+   (suitable for interactive demos and education).
+*/
+
+function buildTourByAgent(alpha){
+  // Build a tour (array of indices) probabilistically
+  const n = cities.length;
+  if(n===0) return [];
+  const visited = new Array(n).fill(false);
+  const tour = [];
+  // start random
+  let cur = Math.floor(Math.random()*n);
+  tour.push(cur);
+  visited[cur]=true;
+  for(let step=1; step<n; step++){
+    // compute probabilities to unvisited nodes
+    const probs = [];
+    let sum = 0;
+    for(let j=0;j<n;j++){
+      if(!visited[j]){
+        const tau = pheromone[cur][j]; // pheromone
+        const eta = (distMatrix[cur][j] > 0) ? 1.0 / distMatrix[cur][j] : 1e6; // heuristic
+        const val = Math.pow(tau,1.0) * Math.pow(eta,alpha);
+        probs.push({j,val});
+        sum += val;
+      }
+    }
+    // pick by roulette
+    let pick;
+    if(sum === 0){
+      // fallback: random unvisited
+      const choices = probs.map(p=>p.j);
+      pick = choices[Math.floor(Math.random()*choices.length)];
+    } else {
+      let r = Math.random() * sum;
+      let acc = 0;
+      for(const p of probs){
+        acc += p.val;
+        if(r <= acc){ pick = p.j; break; }
+      }
+    }
+    tour.push(pick);
+    visited[pick]=true;
+    cur = pick;
+  }
+  return tour;
+}
+
+function tourDistance(tour){
+  // careful digit-by-digit loop for accuracy
+  let total = 0;
+  for(let i=0;i<tour.length-1;i++){
+    total += distMatrix[tour[i]][tour[i+1]];
+  }
+  // close the loop (optional: TSP tour must return to start)
+  total += distMatrix[tour[tour.length-1]][tour[0]];
+  return total;
+}
+
+function iterationStep(){
+  if(cities.length < 2) return;
+  const n = cities.length;
+  const population = Math.max(4, Math.min(500, parseInt(popCountInput.value) || 40));
+  const alpha = parseFloat(alphaInput.value) || 1.0;
+  const evap = parseFloat(evapInput.value) || 0.92;
+
+  // generate tours
+  const tours = [];
+  for(let k=0;k<population;k++){
+    tours.push(buildTourByAgent(alpha));
+  }
+
+  // score tours and track best
+  let localBestDist = Infinity;
+  let localBestTour = null;
+  for(const t of tours){
+    const d = tourDistance(t);
+    if(d < localBestDist){
+      localBestDist = d;
+      localBestTour = t.slice();
+    }
+    if(d < bestDistance){
+      bestDistance = d;
+      bestTour = t.slice();
+      // update UI field
+      bestTourText.value = bestTour.join(' → ');
+    }
+  }
+
+  // pheromone evaporation
+  for(let i=0;i<n;i++){
+    for(let j=0;j<n;j++){
+      pheromone[i][j] *= evap;
+      // clamp to avoid underflow
+      if(pheromone[i][j] < 1e-8) pheromone[i][j] = 1e-8;
+    }
+  }
+
+  // deposition by each tour (proportional to quality)
+  for(const t of tours){
+    const d = tourDistance(t);
+    const deposit = 1.0 / (d + 1e-6); // better tours deposit more
+    for(let idx=0; idx<t.length; idx++){
+      const a = t[idx];
+      const b = t[(idx+1)%t.length];
+      pheromone[a][b] += deposit;
+      pheromone[b][a] += deposit;
+    }
+  }
+
+  iteration++;
+  updateInfo();
+  draw();
+}
+
+/* ---------- Fast baseline: Nearest-neighbor --------- */
+function nearestNeighborTour(){
+  const n = cities.length;
+  if(n === 0) return [];
+  let best = null;
+  let bestD = Infinity;
+  for(let start=0; start<n; start++){
+    const visited = new Array(n).fill(false);
+    const tour = [start];
+    visited[start]=true;
+    let cur = start;
+    for(let step=1; step<n; step++){
+      // find nearest unvisited
+      let bestj = -1;
+      let bestDist = Infinity;
+      for(let j=0;j<n;j++){
+        if(!visited[j] && distMatrix[cur][j] < bestDist){
+          bestDist = distMatrix[cur][j];
+          bestj = j;
+        }
+      }
+      tour.push(bestj);
+      visited[bestj] = true;
+      cur = bestj;
+    }
+    const d = tourDistance(tour);
+    if(d < bestD){ bestD = d; best = tour.slice(); }
+  }
+  bestTour = best;
+  bestDistance = bestD;
+  bestTourText.value = bestTour.join(' → ');
+  draw();
+  updateInfo();
+}
+
+/* --------------- Drawing ------------------ */
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // background subtle grid
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,18,40,0.25)';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.restore();
+
+  // draw best path (if exists)
+  if(bestTour && bestTour.length > 0 && cities.length > 0){
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#a78bfa'; // path
+    ctx.beginPath();
+    const start = cities[bestTour[0]];
+    ctx.moveTo(start.x, start.y);
+    for(let i=1;i<bestTour.length;i++){
+      const c = cities[bestTour[i]];
+      ctx.lineTo(c.x,c.y);
+    }
+    // close
+    ctx.lineTo(start.x,start.y);
+    ctx.stroke();
+
+    // path overlay text: draw order numbers
+    for(let i=0;i<bestTour.length;i++){
+      const idx = bestTour[i];
+      const c = cities[idx];
+      ctx.fillStyle = '#a78bfa';
+      ctx.font = '12px Arial';
+      ctx.fillText(String(i+1), c.x+8, c.y-8);
+    }
+  }
+
+  // draw cities
+  for(let i=0;i<cities.length;i++){
+    const c = cities[i];
+    // glow
+    ctx.beginPath();
+    ctx.fillStyle = 'rgba(247,129,130,0.08)';
+    ctx.arc(c.x,c.y,14,0,Math.PI*2);
+    ctx.fill();
+    // core
+    ctx.beginPath();
+    ctx.fillStyle = '#fb7185';
+    ctx.arc(c.x,c.y,7,0,Math.PI*2);
+    ctx.fill();
+    // index
+    ctx.fillStyle = '#fff';
+    ctx.font = '11px Arial';
+    ctx.fillText(String(i), c.x-4, c.y+4);
+  }
+}
+
+/* -------------- UI Info ------------------ */
+const infoEl = document.getElementById('info');
+function updateInfo(){
+  const citiesCount = cities.length;
+  const distText = (bestDistance === Infinity) ? '—' : bestDistance.toFixed(2);
+  infoEl.innerHTML = `Cities: ${citiesCount} &nbsp;•&nbsp; Best distance: ${distText} &nbsp;•&nbsp; Iter: ${iteration}`;
+}
+
+/* --------------- Run control ---------------- */
+startBtn.onclick = ()=>{
+  if(cities.length < 2) return alert('Add at least 2 cities');
+  if(algoSelect.value === 'nn'){
+    nearestNeighborTour();
+    return;
+  }
+  if(runningInterval) return;
+  // ensure pheromone exists
+  if(!pheromone || pheromone.length !== cities.length) initPheromone();
+  const speed = Math.max(1, parseInt(itersPerSec.value) || 30);
+  runningInterval = setInterval(()=>{
+    // run a batch equal to 1 iteration step but we may run multiple steps per tick
+    iterationStep();
+  }, 1000 / speed);
+};
+
+stopBtn.onclick = ()=>{
+  if(runningInterval){
+    clearInterval(runningInterval);
+    runningInterval = null;
+  }
+};
+
+stepBtn.onclick = ()=>{
+  if(algoSelect.value === 'nn'){
+    nearestNeighborTour();
+  } else {
+    if(cities.length < 2) return alert('Add at least 2 cities');
+    if(!pheromone || pheromone.length !== cities.length) initPheromone();
+    iterationStep();
+  }
+};
+
+/* initialize */
+resetSolverState();
+draw();
+
+/* If user drags cities, recompute heuristic/pheromone sizes to remain valid */
+window.addEventListener('resize', ()=>{ draw(); });
+
+/* Hotkeys */
+window.addEventListener('keydown', (e)=>{
+  if(e.key === ' ') { e.preventDefault(); if(runningInterval) stopBtn.onclick(); else startBtn.onclick(); }
+});
+
+/* initial demo cities */
+(function seedDemo(){
+  const demo = [
+    {x:130,y:120},{x:320,y:90},{x:460,y:130},{x:620,y:80},
+    {x:760,y:200},{x:640,y:320},{x:480,y:420},{x:260,y:360},
+    {x:140,y:260}
+  ];
+  // small chance: clear for a blank start
+  if(cities.length === 0){
+    for(const c of demo) cities.push(c);
+    resetSolverState();
+    draw();
+  }
+})();
+</script>
+</body>
+</html>

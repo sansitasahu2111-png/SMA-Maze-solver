@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Slime Mold Maze Solver</title>
+<style>
+  body {
+    background: #0e172a;
+    color: #e2e8f0;
+    font-family: Arial, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+  }
+  h1 {
+    color: #38bdf8;
+    margin-top: 12px;
+    font-size: 24px;
+  }
+  #controls {
+    margin: 8px;
+    display: flex;
+    gap: 10px;
+  }
+  button {
+    background: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    padding: 8px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #38bdf8;
+    color: #0e172a;
+  }
+  canvas {
+    background: #020617;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    margin-top: 10px;
+    box-shadow: 0 0 12px rgba(56,189,248,0.4);
+  }
+  #info { margin-top: 8px; color: #94a3b8; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<h1>Slime Mold Maze Solver</h1>
+<div id="controls">
+  <button id="startBtn">Start Simulation</button>
+  <button id="resetBtn">Reset</button>
+</div>
+<canvas id="canvas" width="600" height="600"></canvas>
+<div id="info">Click to place Start → End → Obstacles. Then press “Start Simulation”.</div>
+
+<script>
+// ------------------- Maze Setup -------------------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const cols = 60;
+const rows = 60;
+const cellSize = canvas.width / cols;
+
+let grid = [];
+let start = null;
+let end = null;
+let slime = [];
+let reached = false;
+let running = false;
+
+function makeGrid() {
+  grid = Array.from({ length: rows }, () => Array(cols).fill(0)); // 0 empty, 1 obstacle
+}
+makeGrid();
+
+// Draw function
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // draw cells
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      if (grid[y][x] === 1) {
+        ctx.fillStyle = '#0f172a'; // obstacle
+        ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+      }
+    }
+  }
+
+  // slime
+  for (const s of slime) {
+    ctx.fillStyle = 'rgba(59,130,246,0.6)';
+    ctx.fillRect(s.x * cellSize, s.y * cellSize, cellSize, cellSize);
+  }
+
+  // start/end
+  if (start) {
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(start.x * cellSize, start.y * cellSize, cellSize, cellSize);
+  }
+  if (end) {
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(end.x * cellSize, end.y * cellSize, cellSize, cellSize);
+  }
+}
+
+// ------------------- Interaction -------------------
+let clickCount = 0;
+canvas.addEventListener('click', (e) => {
+  if (running) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = Math.floor((e.clientX - rect.left) / cellSize);
+  const y = Math.floor((e.clientY - rect.top) / cellSize);
+
+  if (clickCount === 0) {
+    start = { x, y };
+    clickCount++;
+  } else if (clickCount === 1) {
+    end = { x, y };
+    clickCount++;
+  } else {
+    grid[y][x] = grid[y][x] === 1 ? 0 : 1; // toggle obstacle
+  }
+  draw();
+});
+
+// ------------------- Slime Mold Algorithm -------------------
+function getNeighbors(x, y) {
+  const dirs = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [1, -1], [-1, 1], [-1, -1]
+  ];
+  const n = [];
+  for (const [dx, dy] of dirs) {
+    const nx = x + dx, ny = y + dy;
+    if (nx >= 0 && nx < cols && ny >= 0 && ny < rows && grid[ny][nx] === 0) {
+      n.push({ x: nx, y: ny });
+    }
+  }
+  return n;
+}
+
+function stepSlime() {
+  const newSlime = [];
+  for (const s of slime) {
+    const neighbors = getNeighbors(s.x, s.y);
+    if (neighbors.length === 0) continue;
+    const target = neighbors[Math.floor(Math.random() * neighbors.length)];
+    newSlime.push(target);
+
+    // check if reached end
+    if (end && target.x === end.x && target.y === end.y) {
+      reached = true;
+    }
+  }
+  // pheromone merge: union of old and new
+  slime = [...slime, ...newSlime].filter(
+    (v, i, a) => a.findIndex(t => t.x === v.x && t.y === v.y) === i
+  );
+}
+
+function findPath() {
+  // BFS backtrace after reaching
+  const queue = [start];
+  const parent = {};
+  parent[`${start.x},${start.y}`] = null;
+
+  while (queue.length) {
+    const node = queue.shift();
+    if (node.x === end.x && node.y === end.y) break;
+    for (const nb of getNeighbors(node.x, node.y)) {
+      const key = `${nb.x},${nb.y}`;
+      if (!parent[key]) {
+        parent[key] = node;
+        queue.push(nb);
+      }
+    }
+  }
+
+  // reconstruct
+  const path = [];
+  let cur = end;
+  while (cur) {
+    path.push(cur);
+    cur = parent[`${cur.x},${cur.y}`];
+  }
+  path.reverse();
+
+  // visualize
+  for (const p of path) {
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(p.x * cellSize, p.y * cellSize, cellSize, cellSize);
+  }
+  if (path.length > 1) {
+    document.getElementById('info').textContent =
+      `Path found! Length: ${path.length} steps`;
+  }
+}
+
+// ------------------- Simulation Loop -------------------
+function simulate() {
+  if (!start || !end) {
+    alert("Please select Start and End first!");
+    return;
+  }
+  if (running) return;
+  running = true;
+  reached = false;
+  slime = [start];
+  document.getElementById('info').textContent = "Slime exploring...";
+  const interval = setInterval(() => {
+    stepSlime();
+    draw();
+    if (reached) {
+      clearInterval(interval);
+      draw();
+      findPath();
+      running = false;
+      return;
+    }
+  }, 50);
+}
+
+// ------------------- Reset -------------------
+document.getElementById('resetBtn').onclick = () => {
+  makeGrid();
+  start = null;
+  end = null;
+  slime = [];
+  reached = false;
+  running = false;
+  clickCount = 0;
+  document.getElementById('info').textContent =
+    "Click to place Start → End → Obstacles. Then press “Start Simulation”.";
+  draw();
+};
+
+// ------------------- Start -------------------
+document.getElementById('startBtn').onclick = simulate;
+
+// Initial draw
+draw();
+</script>
+</body>
+</html>
